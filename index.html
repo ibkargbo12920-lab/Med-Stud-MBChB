@@ -402,7 +402,7 @@
             <div class="table-wrap">
               <table>
                 <thead>
-                  <tr><th>Quiz</th><th>MCQ</th><th>SAQ</th><th>Total</th><th>Percent</th><th>Status</th></tr>
+                  <tr><th>Quiz</th><th>MCQ</th><th>SAQ</th><th>Total</th><th>Percent</th><th>Status</th><th>Review</th></tr>
                 </thead>
                 <tbody id="st-results-body"></tbody>
               </table>
@@ -546,7 +546,7 @@
             </div>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>Name</th><th>Student No</th><th>Cohort</th><th>Role</th><th>Change Role</th></tr></thead>
+                <thead><tr><th>Name</th><th>Student No</th><th>Cohort</th><th>Role</th><th>Edit Profile / Role</th></tr></thead>
                 <tbody id="sf-users-body"></tbody>
               </table>
             </div>
@@ -562,6 +562,23 @@
                 <tbody id="sf-audit-body"></tbody>
               </table>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ABOUT THE DEVELOPER SECTION (Editable by super_admin) -->
+      <div class="card" id="aboutDeveloperCard" style="margin-top:1rem;">
+        <div class="card-header">
+          <div class="card-title">About the Developer</div>
+          <button class="btn-sm hidden" id="editAboutDevBtn" onclick="openAboutDeveloperEditor()">Edit About Developer</button>
+        </div>
+        <p id="aboutDeveloperText" style="font-size:0.84rem; color:var(--text-muted); white-space:pre-wrap;"></p>
+        <div id="aboutDeveloperEditor" class="hidden" style="margin-top:0.75rem;">
+          <label for="aboutDeveloperInput">Developer Bio / Notes (Super Admin)</label>
+          <textarea id="aboutDeveloperInput"></textarea>
+          <div style="display:flex; gap:0.5rem; justify-content:flex-end; margin-top:0.5rem;">
+            <button class="btn-sm" onclick="cancelAboutDeveloperEditor()">Cancel</button>
+            <button class="btn-primary btn-sm" onclick="saveAboutDeveloper()">Save About Section</button>
           </div>
         </div>
       </div>
@@ -682,8 +699,63 @@
     </div>
   </div>
 
+  <!-- EDIT PROFILE MODAL (Super Admin Only) -->
+  <div id="editProfileModal" class="modal-backdrop hidden">
+    <div class="modal-box sm">
+      <div class="card-header">
+        <div class="card-title">Edit Student / Staff Profile</div>
+        <button class="btn-sm" onclick="closeModal('editProfileModal')">Close</button>
+      </div>
+      <input type="hidden" id="epUserId" />
+      <div style="margin-bottom:0.65rem;">
+        <label for="epFullName">Full Name</label>
+        <input id="epFullName" type="text" />
+      </div>
+      <div style="margin-bottom:0.65rem;">
+        <label for="epStudentNo">Student Number</label>
+        <input id="epStudentNo" type="text" />
+      </div>
+      <div style="margin-bottom:0.65rem;">
+        <label for="epCohort">Cohort / Class</label>
+        <select id="epCohort">
+          <option value="MBChB Year 2A">MBChB Year 2A</option>
+          <option value="MBChB Year 2B">MBChB Year 2B</option>
+          <option value="Nursing Cohort 4">Nursing Cohort 4</option>
+          <option value="Pharmacy Year 2">Pharmacy Year 2</option>
+          <option value="Staff">Staff</option>
+          <option value="All Groups">All Groups</option>
+        </select>
+      </div>
+      <div class="modal-footer">
+        <button onclick="closeModal('editProfileModal')">Cancel</button>
+        <button class="btn-primary" onclick="saveProfileEdit()">Save Profile</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SHARED ATTEMPT REVIEW MODAL -->
+  <div id="reviewModal" class="modal-backdrop hidden">
+    <div class="modal-box lg">
+      <div class="card-header">
+        <div>
+          <div class="card-title" id="revTitle">Attempt Review</div>
+          <div id="revMeta" style="font-size:0.78rem; color:var(--text-muted);"></div>
+        </div>
+        <button class="btn-sm" onclick="closeModal('reviewModal')">Close</button>
+      </div>
+      <div id="revSummary" class="notice notice-info" style="margin-bottom:0.85rem;"></div>
+      <div id="revItems"></div>
+      <div class="modal-footer">
+        <button onclick="closeModal('reviewModal')">Close</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toastContainer"></div>
-  <footer>QuizLMS &bull; COMAHS MBChB Portal &bull; Powered by Supabase Free Tier</footer>
+  <footer>
+    QuizLMS &bull; COMAHS MBChB Portal &bull; Powered by Supabase Free Tier &bull;
+    Developer: Ibrahim Kargbo (perfectionist), 2nd Year Medical Student, COMAHS, USL
+  </footer>
 
   <script>
     /* =====================================================================
@@ -694,10 +766,14 @@
 
     const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 
+    const DEFAULT_ABOUT_DEVELOPER = 'Ibrahim Kargbo (perfectionist), 2nd Year Medical Student, COMAHS, USL. Built to support structured MBChB and allied health examination practice with server-side grading and Row Level Security.';
+    const ABOUT_DEV_STORAGE_KEY = 'quizlms_about_developer_v1';
+
     let currentUser = null;
     let currentProfile = null;
     let subjectsCache = [];
     let staffQuestionsCache = [];
+    let staffUsersCache = [];
     let bulkPreviewRows = [];
     let activeAttemptId = null;
     let activeQuiz = null;
@@ -759,9 +835,60 @@
     }
 
     /* =====================================================================
+       2B. ABOUT THE DEVELOPER (Editable by super_admin)
+       ===================================================================== */
+    async function loadAboutDeveloper() {
+      let bio = localStorage.getItem(ABOUT_DEV_STORAGE_KEY) || DEFAULT_ABOUT_DEVELOPER;
+      try {
+        const { data, error } = await sb
+          .from('portal_settings')
+          .select('value')
+          .eq('key', 'about_developer')
+          .maybeSingle();
+        if (!error && data?.value) {
+          bio = String(data.value);
+          localStorage.setItem(ABOUT_DEV_STORAGE_KEY, bio);
+        }
+      } catch (_) {
+        // Optional table; localStorage fallback remains active
+      }
+      document.getElementById('aboutDeveloperText').textContent = bio;
+      const isSuper = currentProfile?.role === 'super_admin';
+      document.getElementById('editAboutDevBtn').classList.toggle('hidden', !isSuper);
+      if (!isSuper) {
+        document.getElementById('aboutDeveloperEditor').classList.add('hidden');
+      }
+    }
+    function openAboutDeveloperEditor() {
+      if (currentProfile?.role !== 'super_admin') return;
+      document.getElementById('aboutDeveloperInput').value = document.getElementById('aboutDeveloperText').textContent || DEFAULT_ABOUT_DEVELOPER;
+      document.getElementById('aboutDeveloperEditor').classList.remove('hidden');
+    }
+    function cancelAboutDeveloperEditor() {
+      document.getElementById('aboutDeveloperEditor').classList.add('hidden');
+    }
+    async function saveAboutDeveloper() {
+      if (currentProfile?.role !== 'super_admin') {
+        showToast('Only super_admin can edit About the Developer.', 'warning');
+        return;
+      }
+      const nextBio = (document.getElementById('aboutDeveloperInput').value || '').trim() || DEFAULT_ABOUT_DEVELOPER;
+      localStorage.setItem(ABOUT_DEV_STORAGE_KEY, nextBio);
+      try {
+        await sb.from('portal_settings').upsert({ key: 'about_developer', value: nextBio }, { onConflict: 'key' });
+      } catch (_) {
+        // Saved locally even if portal_settings table is not created
+      }
+      document.getElementById('aboutDeveloperText').textContent = nextBio;
+      document.getElementById('aboutDeveloperEditor').classList.add('hidden');
+      showToast('About the Developer updated.', 'success');
+    }
+
+    /* =====================================================================
        3. INITIALIZATION & AUTHENTICATION
        ===================================================================== */
     async function initApp() {
+      document.getElementById('aboutDeveloperText').textContent = localStorage.getItem(ABOUT_DEV_STORAGE_KEY) || DEFAULT_ABOUT_DEVELOPER;
       const badge = document.getElementById('connBadge');
       badge.textContent = 'Supabase Connected';
       badge.className = 'badge badge-success';
@@ -848,6 +975,8 @@
       document.getElementById('userCohortBadge').textContent = profile.cohort;
       document.getElementById('userRoleBadge').textContent = profile.role.toUpperCase();
 
+      await loadAboutDeveloper();
+
       const isStaff = ['super_admin', 'examiner', 'grader'].includes(profile.role);
       document.getElementById('studentSection').classList.toggle('hidden', isStaff);
       document.getElementById('staffSection').classList.toggle('hidden', !isStaff);
@@ -873,11 +1002,11 @@
     async function loadStudentDashboard() {
       const [{ data: quizzes }, { data: results }] = await Promise.all([
         sb.from('quizzes').select('id, title, duration_minutes, pass_mark_percent').order('created_at', { ascending: false }),
-        sb.from('results').select('percentage, passed').eq('student_id', currentUser.id)
+        sb.from('results').select('percentage, passed, released').eq('student_id', currentUser.id)
       ]);
       const qList = quizzes || [];
-      const rList = results || [];
-      const avg = rList.length ? Math.round(rList.reduce((s, r) => s + Number(r.percentage || 0), 0) / rList.length) + '%' : '—';
+      const rList = (results || []).filter(r => r.released);
+      const avg = rList.length ? Math.round(rList.reduce((s, r) => s + Number(r.percentage || 0), 0) / rList.length) + '%' : '-';
 
       document.getElementById('st-stats').innerHTML = `
         <div class="stat-card"><div class="stat-label">Open Quizzes</div><div class="stat-val">${qList.length}</div></div>
@@ -1052,22 +1181,102 @@
     async function loadStudentResults() {
       const { data, error } = await sb
         .from('results')
-        .select('mcq_score, mcq_total, saq_score, saq_total, total_score, max_score, percentage, passed, released, quizzes(title)')
+        .select('id, attempt_id, released, created_at, mcq_score, mcq_total, saq_score, saq_total, total_score, max_score, percentage, passed, quizzes(title)')
         .eq('student_id', currentUser.id)
         .order('created_at', { ascending: false });
       if (error) { showToast(error.message, 'danger'); return; }
       const rows = data || [];
       document.getElementById('st-results-body').innerHTML = rows.length
-        ? rows.map(r => `
-          <tr>
-            <td><strong>${esc(r.quizzes?.title || 'Quiz')}</strong></td>
-            <td>${r.mcq_score}/${r.mcq_total}</td>
-            <td>${Number(r.saq_total) > 0 ? (r.saq_score === null ? 'Pending' : `${r.saq_score}/${r.saq_total}`) : 'N/A'}</td>
-            <td><strong>${r.total_score}/${r.max_score}</strong></td>
-            <td>${r.percentage}%</td>
-            <td><span class="badge ${r.passed ? 'badge-success' : 'badge-danger'}">${r.passed ? 'PASS' : 'FAIL'}</span></td>
-          </tr>`).join('')
-        : '<tr><td colspan="6" style="color:var(--text-muted);">No released results yet.</td></tr>';
+        ? rows.map(r => {
+            const isReleased = Boolean(r.released);
+            const statusBadge = !isReleased
+              ? '<span class="badge badge-warning">Pending Release</span>'
+              : `<span class="badge ${r.passed ? 'badge-success' : 'badge-danger'}">${r.passed ? 'PASS' : 'FAIL'}</span>`;
+            const reviewBtn = (isReleased && r.attempt_id)
+              ? `<button class="btn-sm btn-primary" onclick="openAttemptReview('${r.attempt_id}', '')">Review</button>`
+              : '<span style="font-size:0.74rem; color:var(--text-muted);">-</span>';
+            return `
+              <tr>
+                <td><strong>${esc(r.quizzes?.title || 'Quiz')}</strong><br><span style="font-size:0.72rem; color:var(--text-muted);">${r.created_at ? new Date(r.created_at).toLocaleString() : ''}</span></td>
+                <td>${isReleased ? `${r.mcq_score}/${r.mcq_total}` : '-'}</td>
+                <td>${!isReleased ? '-' : (Number(r.saq_total) > 0 ? (r.saq_score === null ? 'Pending' : `${r.saq_score}/${r.saq_total}`) : 'N/A')}</td>
+                <td>${isReleased ? `<strong>${r.total_score}/${r.max_score}</strong>` : '-'}</td>
+                <td>${isReleased ? `${r.percentage}%` : '-'}</td>
+                <td>${statusBadge}</td>
+                <td>${reviewBtn}</td>
+              </tr>`;
+          }).join('')
+        : '<tr><td colspan="7" style="color:var(--text-muted);">No attempts/results yet.</td></tr>';
+    }
+
+    /* =====================================================================
+       4B. SHARED ATTEMPT REVIEW MODAL (Uses get_attempt_review RPC only)
+       ===================================================================== */
+    async function openAttemptReview(attemptId, studentLabel = '') {
+      if (!attemptId) { showToast('Attempt ID missing for review.', 'warning'); return; }
+      document.getElementById('revTitle').textContent = 'Attempt Review';
+      document.getElementById('revMeta').textContent = studentLabel ? `Student: ${studentLabel}` : 'Loading review...';
+      document.getElementById('revSummary').textContent = 'Fetching server-side review payload...';
+      document.getElementById('revItems').innerHTML = '';
+      openModal('reviewModal');
+
+      const { data, error } = await sb.rpc('get_attempt_review', { p_attempt_id: attemptId });
+      if (error) {
+        document.getElementById('revSummary').textContent = 'Could not load review: ' + error.message;
+        showToast(error.message, 'danger');
+        return;
+      }
+
+      const payload = data || {};
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      document.getElementById('revTitle').textContent = payload.quiz_title || 'Attempt Review';
+      document.getElementById('revMeta').textContent = `${studentLabel ? `Student: ${studentLabel} • ` : ''}Attempt: ${attemptId}`;
+
+      const totalMarks = items.reduce((s, it) => s + Number(it.marks || 0), 0);
+      const awarded = items.reduce((s, it) => s + Number(it.marks_awarded || 0), 0);
+      document.getElementById('revSummary').innerHTML = `<strong>Questions:</strong> ${items.length} &nbsp;|&nbsp; <strong>Marks Awarded:</strong> ${awarded} / ${totalMarks}`;
+
+      document.getElementById('revItems').innerHTML = items.length
+        ? items.map((it, idx) => {
+            const isMcq = it.question_type === 'mcq';
+            const opts = Array.isArray(it.options) ? it.options : [];
+            const chosenIdx = it.selected_option_index;
+            const correctIdx = it.correct_option_index;
+            const correctnessBadge = isMcq
+              ? (it.is_correct === true
+                  ? '<span class="badge badge-success">Correct</span>'
+                  : (it.is_correct === false ? '<span class="badge badge-danger">Incorrect</span>' : '<span class="badge">Graded</span>'))
+              : '<span class="badge">SAQ</span>';
+
+            const mcqBlock = isMcq ? `
+              <div style="margin-bottom:0.45rem;">
+                ${opts.map((opt, oi) => {
+                  const tag = oi === correctIdx ? ' <span class="badge badge-success">Correct Key</span>' : '';
+                  const picked = oi === chosenIdx ? ' <span class="badge">Selected</span>' : '';
+                  return `<div style="font-size:0.82rem; padding:0.15rem 0;">${String.fromCharCode(65 + oi)}. ${esc(opt)}${picked}${tag}</div>`;
+                }).join('')}
+              </div>` : `
+              <div style="padding:0.55rem; background:var(--surface); border:1px solid var(--border); border-radius:6px; margin-bottom:0.45rem;">
+                <strong style="font-size:0.74rem; color:var(--primary);">STUDENT RESPONSE:</strong>
+                <div style="white-space:pre-wrap; font-size:0.83rem;">${esc(it.saq_response || '(Empty)')}</div>
+              </div>`;
+
+            const keyBlock = isMcq
+              ? (it.explanation ? `<div style="font-size:0.8rem; color:var(--text-muted);"><strong>Explanation:</strong> ${esc(it.explanation)}</div>` : '')
+              : `<div style="font-size:0.8rem; color:var(--text-muted); white-space:pre-wrap;"><strong>Model Answer:</strong> ${esc(it.model_answer || '')}\n<strong>Marking Scheme:</strong> ${esc(it.marking_scheme || '')}</div>`;
+
+            return `
+              <div class="card" style="background:var(--surface-alt); margin-bottom:0.7rem;">
+                <div style="display:flex; justify-content:space-between; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.35rem;">
+                  <div><span class="badge">${String(it.question_type || '').toUpperCase()}</span> ${correctnessBadge}</div>
+                  <span class="badge badge-warning">${it.marks_awarded ?? 0} / ${it.marks ?? 0}m</span>
+                </div>
+                <p style="font-weight:700; margin-bottom:0.45rem; white-space:pre-wrap;">${idx + 1}. ${esc(it.stem)}</p>
+                ${mcqBlock}
+                ${keyBlock}
+              </div>`;
+          }).join('')
+        : '<p style="font-size:0.84rem; color:var(--text-muted);">No items returned for this attempt.</p>';
     }
 
     /* =====================================================================
@@ -1445,21 +1654,27 @@
       if (error) { showToast(error.message, 'danger'); return; }
       const rows = data || [];
       window._lastStaffResults = rows;
+      const canReviewAll = ['super_admin', 'examiner', 'grader'].includes(currentProfile?.role);
       document.getElementById('sf-results-body').innerHTML = rows.length
-        ? rows.map(r => `
-          <tr>
-            <td><strong>${esc(r.profiles?.full_name || '')}</strong><br><span style="font-size:0.74rem; color:var(--text-muted);">${esc(r.profiles?.student_number || '')}</span></td>
-            <td>${esc(r.quizzes?.title || '')}</td>
-            <td>${r.mcq_score}/${r.mcq_total}</td>
-            <td>${Number(r.saq_total) > 0 ? (r.saq_score === null ? '<span class="badge badge-warning">Needs Grading</span>' : `${r.saq_score}/${r.saq_total}`) : 'N/A'}</td>
-            <td><strong>${r.total_score}/${r.max_score}</strong></td>
-            <td>${r.percentage}%</td>
-            <td>${r.released ? '<span class="badge badge-success">Yes</span>' : '<span class="badge">Held</span>'}</td>
-            <td style="white-space:nowrap;">
-              ${Number(r.saq_total) > 0 ? `<button class="btn-sm btn-primary" onclick="openGradingModal('${r.id}','${r.attempt_id}')">Grade SAQ</button>` : ''}
-              <button class="btn-sm" onclick="toggleReleaseResult('${r.id}', ${!r.released})">${r.released ? 'Hold' : 'Release'}</button>
-            </td>
-          </tr>`).join('')
+        ? rows.map(r => {
+            const studentName = r.profiles?.full_name || 'Student';
+            const studentLabel = r.profiles?.student_number ? `${studentName} (${r.profiles.student_number})` : studentName;
+            return `
+              <tr>
+                <td><strong>${esc(studentName)}</strong><br><span style="font-size:0.74rem; color:var(--text-muted);">${esc(r.profiles?.student_number || '')}</span></td>
+                <td>${esc(r.quizzes?.title || '')}</td>
+                <td>${r.mcq_score}/${r.mcq_total}</td>
+                <td>${Number(r.saq_total) > 0 ? (r.saq_score === null ? '<span class="badge badge-warning">Needs Grading</span>' : `${r.saq_score}/${r.saq_total}`) : 'N/A'}</td>
+                <td><strong>${r.total_score}/${r.max_score}</strong></td>
+                <td>${r.percentage}%</td>
+                <td>${r.released ? '<span class="badge badge-success">Yes</span>' : '<span class="badge">Held</span>'}</td>
+                <td style="white-space:nowrap;">
+                  ${(canReviewAll && r.attempt_id) ? `<button class="btn-sm" onclick="openAttemptReview('${r.attempt_id}', '${esc(studentLabel).replace(/'/g, '&#39;')}')">Review</button>` : ''}
+                  ${Number(r.saq_total) > 0 ? `<button class="btn-sm btn-primary" onclick="openGradingModal('${r.id}','${r.attempt_id}')">Grade SAQ</button>` : ''}
+                  <button class="btn-sm" onclick="toggleReleaseResult('${r.id}', ${!r.released})">${r.released ? 'Hold' : 'Release'}</button>
+                </td>
+              </tr>`;
+          }).join('')
         : '<tr><td colspan="8" style="color:var(--text-muted);">No submissions yet.</td></tr>';
     }
     async function toggleReleaseResult(resultId, released) {
@@ -1491,7 +1706,7 @@
               <details style="margin-bottom:0.5rem;"><summary style="cursor:pointer; font-size:0.78rem; font-weight:700;">Model Answer &amp; Marking Scheme</summary>
                 <div style="font-size:0.8rem; white-space:pre-wrap; margin-top:0.3rem;">${esc(r.questions.answer_keys?.[0]?.model_answer || '')}\n\n${esc(r.questions.answer_keys?.[0]?.marking_scheme || '')}</div>
               </details>
-              <label>Marks (0 – ${r.questions.marks})</label>
+              <label>Marks (0 - ${r.questions.marks})</label>
               <input type="number" class="gr-saq-input" data-aa-id="${r.id}" data-max="${r.questions.marks}" min="0" max="${r.questions.marks}" step="0.5" value="${r.marks_awarded ?? 0}" style="max-width:140px;" />
             </div>`).join('')
         : '<p style="font-size:0.84rem; color:var(--text-muted);">No SAQ responses found.</p>';
@@ -1541,20 +1756,76 @@
     async function loadStaffUsers() {
       const { data, error } = await sb.from('profiles').select('id, full_name, student_number, cohort, role').order('created_at', { ascending: false });
       if (error) { showToast(error.message, 'danger'); return; }
-      document.getElementById('sf-users-body').innerHTML = (data || []).map(u => `
+      staffUsersCache = data || [];
+      const isSuper = currentProfile?.role === 'super_admin';
+      document.getElementById('sf-users-body').innerHTML = staffUsersCache.map(u => `
         <tr>
           <td><strong>${esc(u.full_name)}</strong></td>
-          <td>${esc(u.student_number || '—')}</td>
+          <td>${esc(u.student_number || '-')}</td>
           <td>${esc(u.cohort)}</td>
           <td><span class="badge">${u.role}</span></td>
-          <td>
-            <select style="max-width:150px;" onchange="changeUserRole('${u.id}', this.value)">
-              ${['student','grader','examiner','super_admin'].map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}
-            </select>
+          <td style="white-space:nowrap;">
+            ${isSuper
+              ? `<button class="btn-sm" onclick="openEditProfileModal('${u.id}')" style="margin-right:0.35rem;">Edit Profile</button>
+                 <select style="max-width:140px; display:inline-block;" onchange="changeUserRole('${u.id}', this.value)">
+                   ${['student','grader','examiner','super_admin'].map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}
+                 </select>`
+              : '<span style="font-size:0.74rem; color:var(--text-muted);">Restricted</span>'}
           </td>
         </tr>`).join('');
     }
+    function openEditProfileModal(userId) {
+      if (currentProfile?.role !== 'super_admin') {
+        showToast('Only super_admin can edit profiles.', 'warning');
+        return;
+      }
+      const user = staffUsersCache.find(u => u.id === userId);
+      if (!user) return;
+      document.getElementById('epUserId').value = user.id;
+      document.getElementById('epFullName').value = user.full_name || '';
+      document.getElementById('epStudentNo').value = user.student_number || '';
+      const cohortSel = document.getElementById('epCohort');
+      if (![...cohortSel.options].some(o => o.value === user.cohort) && user.cohort) {
+        const opt = document.createElement('option');
+        opt.value = user.cohort;
+        opt.textContent = user.cohort;
+        cohortSel.appendChild(opt);
+      }
+      cohortSel.value = user.cohort || 'MBChB Year 2A';
+      openModal('editProfileModal');
+    }
+    async function saveProfileEdit() {
+      if (currentProfile?.role !== 'super_admin') {
+        showToast('Only super_admin can edit profiles.', 'warning');
+        return;
+      }
+      const userId = document.getElementById('epUserId').value;
+      const full_name = document.getElementById('epFullName').value.trim();
+      const student_number = document.getElementById('epStudentNo').value.trim();
+      const cohort = document.getElementById('epCohort').value;
+      if (!full_name) { showToast('Full name is required.', 'warning'); return; }
+
+      const { error } = await sb
+        .from('profiles')
+        .update({ full_name, student_number: student_number || null, cohort })
+        .eq('id', userId);
+      if (error) { showToast(error.message, 'danger'); return; }
+
+      closeModal('editProfileModal');
+      showToast('Profile updated.', 'success');
+      if (userId === currentUser?.id) {
+        currentProfile = { ...currentProfile, full_name, student_number: student_number || null, cohort };
+        document.getElementById('userWelcome').textContent = `${full_name} (${currentUser.email})`;
+        document.getElementById('userMeta').textContent = student_number ? `ID: ${student_number}` : 'Staff Account';
+        document.getElementById('userCohortBadge').textContent = cohort;
+      }
+      loadStaffUsers();
+    }
     async function changeUserRole(userId, newRole) {
+      if (currentProfile?.role !== 'super_admin') {
+        showToast('Only super_admin can change roles.', 'warning');
+        return;
+      }
       const { error } = await sb.from('profiles').update({ role: newRole }).eq('id', userId);
       if (error) { showToast(error.message, 'danger'); return; }
       showToast(`Role updated to ${newRole}.`, 'success');
