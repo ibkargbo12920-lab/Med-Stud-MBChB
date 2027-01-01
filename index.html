@@ -456,15 +456,16 @@
                 <button class="btn-sm" onclick="loadStaffQuestions()">Refresh</button>
               </div>
             </div>
-            <div class="grid-3" style="margin-bottom:0.75rem;">
-              <div><label>Search</label><input id="qbSearch" type="text" placeholder="Stem, topic, subject..." oninput="renderStaffQuestions()" /></div>
+            <div class="grid-4" style="margin-bottom:0.75rem;">
+              <div><label>Search</label><input id="qbSearch" type="text" placeholder="Stem, topic, folder, subject..." oninput="renderStaffQuestions()" /></div>
+              <div><label>Folder</label><select id="qbFolder" onchange="renderStaffQuestions()"><option value="">All Folders</option></select></div>
               <div><label>Type</label><select id="qbType" onchange="renderStaffQuestions()"><option value="">All</option><option value="mcq">MCQ</option><option value="saq">SAQ</option></select></div>
               <div><label>Status</label><select id="qbStatus" onchange="renderStaffQuestions()"><option value="active">Active</option><option value="archived">Archived</option><option value="all">All</option></select></div>
             </div>
             <div class="table-wrap">
               <table>
                 <thead>
-                  <tr><th>Subject / Topic</th><th>Type</th><th>Stem Preview</th><th>Difficulty</th><th>Marks</th><th>Status</th><th>Actions</th></tr>
+                  <tr><th>Subject / Topic</th><th>Folder</th><th>Type</th><th>Stem Preview</th><th>Difficulty</th><th>Marks</th><th>Status</th><th>Actions</th></tr>
                 </thead>
                 <tbody id="sf-bank-body"></tbody>
               </table>
@@ -486,6 +487,11 @@
             <p style="font-size:0.82rem; color:var(--text-muted); margin-bottom:0.75rem;">
               Uploads directly to Supabase <code>questions</code> and protected <code>answer_keys</code>. Expected columns: <code>subject, topic, type (mcq/saq), difficulty, marks, stem, optionA, optionB, optionC, optionD, optionE, correct (0-4 or A-E), explanation, modelAnswer, markingScheme</code>.
             </p>
+            <div style="margin-bottom:0.75rem; max-width:420px;">
+              <label for="bulkFolderName">Target Folder Name (optional — groups this upload batch)</label>
+              <input id="bulkFolderName" type="text" list="existingFoldersList" placeholder="e.g., Cardiology Mock 2027, Renal Block A" />
+              <datalist id="existingFoldersList"></datalist>
+            </div>
             <div style="display:flex; gap:0.75rem; align-items:center; flex-wrap:wrap; margin-bottom:0.85rem;">
               <input type="file" id="bulkFileInput" accept=".csv,.json,.xlsx,.xls" style="max-width:340px;" onchange="handleBulkFile(event)" />
               <button class="btn-primary" id="confirmImportBtn" disabled onclick="confirmBulkImport()">Import to Supabase (<span id="importValidCount">0</span> Valid)</button>
@@ -498,7 +504,7 @@
             <div id="bulkPreviewWrap" class="hidden">
               <div class="table-wrap">
                 <table>
-                  <thead><tr><th>Row</th><th>Status</th><th>Subject / Topic</th><th>Type</th><th>Stem</th><th>Actions</th></tr></thead>
+                  <thead><tr><th>Row</th><th>Status</th><th>Subject / Topic</th><th>Folder</th><th>Type</th><th>Stem</th><th>Actions</th></tr></thead>
                   <tbody id="bulkPreviewBody"></tbody>
                 </table>
               </div>
@@ -557,7 +563,7 @@
             </div>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>Name</th><th>Student No</th><th>Cohort</th><th>Role</th><th>Edit Profile / Role</th></tr></thead>
+                <thead><tr><th>Name</th><th>Student No</th><th>Cohort</th><th>Role</th><th>Status</th><th>Actions / Role</th></tr></thead>
                 <tbody id="sf-users-body"></tbody>
               </table>
             </div>
@@ -696,7 +702,7 @@
             <button type="button" class="btn-sm" onclick="clearAllQuizQuestionSelections()">Clear All</button>
           </div>
         </div>
-        <div class="grid-3" style="margin-bottom:0.6rem;">
+        <div class="grid-4" style="margin-bottom:0.6rem;">
           <div>
             <label for="qzFilterSubject">Filter by Subject</label>
             <select id="qzFilterSubject" onchange="onQuizFilterSubjectChange()">
@@ -707,6 +713,12 @@
             <label for="qzFilterTopic">Filter by Topic</label>
             <select id="qzFilterTopic" onchange="renderQuizQuestionChecklist()">
               <option value="">All Topics</option>
+            </select>
+          </div>
+          <div>
+            <label for="qzFilterFolder">Filter by Folder</label>
+            <select id="qzFilterFolder" onchange="renderQuizQuestionChecklist()">
+              <option value="">All Folders</option>
             </select>
           </div>
           <div>
@@ -967,6 +979,7 @@
       btn.classList.add('active');
       if (tab === 'overview') loadStaffOverview();
       if (tab === 'bank') loadStaffQuestions();
+      if (tab === 'upload') loadExistingFoldersDatalist();
       if (tab === 'quizzes') loadStaffQuizzes();
       if (tab === 'grading') loadStaffResults();
       if (tab === 'users') { loadStaffUsers(); loadAuditLogs(); }
@@ -1121,6 +1134,17 @@
 
       if (error || !profile) {
         showToast('Could not load profile: ' + (error?.message || 'Not found'), 'danger');
+        return;
+      }
+      if (profile.is_suspended === true) {
+        const reason = profile.suspended_reason ? ` Reason: ${profile.suspended_reason}` : '';
+        await sb.auth.signOut();
+        currentUser = null;
+        currentProfile = null;
+        document.getElementById('portalView').classList.add('hidden');
+        document.getElementById('logoutBtn').classList.add('hidden');
+        document.getElementById('authView').classList.remove('hidden');
+        showToast(`Your account has been suspended by the administrator.${reason}`, 'danger');
         return;
       }
       currentProfile = profile;
@@ -1517,30 +1541,47 @@
       showToast(`Subject "${name}" deleted.`, 'success');
     }
 
+    async function loadExistingFoldersDatalist() {
+      const { data } = await sb.from('questions').select('folder_name').not('folder_name', 'is', null);
+      const unique = [...new Set((data || []).map(r => String(r.folder_name || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+      const dl = document.getElementById('existingFoldersList');
+      if (dl) dl.innerHTML = unique.map(f => `<option value="${esc(f)}"></option>`).join('');
+    }
+
     async function loadStaffQuestions() {
       const { data, error } = await sb
         .from('questions')
-        .select('id, question_type, difficulty, marks, stem, status, subjects(name), topics(name)')
+        .select('id, question_type, difficulty, marks, stem, status, folder_name, subjects(name), topics(name)')
         .order('created_at', { ascending: false });
       if (error) { showToast(error.message, 'danger'); return; }
       staffQuestionsCache = data || [];
+      const uniqueFolders = [...new Set(staffQuestionsCache.map(q => (q.folder_name || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+      const sel = document.getElementById('qbFolder');
+      if (sel) {
+        const prev = sel.value;
+        sel.innerHTML = '<option value="">All Folders</option>' + uniqueFolders.map(f => `<option value="${esc(f)}">${esc(f)}</option>`).join('');
+        if (uniqueFolders.includes(prev)) sel.value = prev;
+      }
       renderStaffQuestions();
     }
 
     function renderStaffQuestions() {
       const kw = (document.getElementById('qbSearch')?.value || '').trim().toLowerCase();
+      const fl = document.getElementById('qbFolder')?.value || '';
       const ty = document.getElementById('qbType')?.value || '';
       const st = document.getElementById('qbStatus')?.value || 'active';
       const rows = staffQuestionsCache.filter(q =>
+        (!fl || (q.folder_name || '') === fl) &&
         (!ty || q.question_type === ty) &&
         (st === 'all' || q.status === st) &&
-        (!kw || (q.stem + ' ' + (q.subjects?.name || '') + ' ' + (q.topics?.name || '')).toLowerCase().includes(kw))
+        (!kw || (q.stem + ' ' + (q.folder_name || '') + ' ' + (q.subjects?.name || '') + ' ' + (q.topics?.name || '')).toLowerCase().includes(kw))
       );
       document.getElementById('adBankCount').textContent = `${rows.length} shown / ${staffQuestionsCache.length} total`;
       document.getElementById('sf-bank-body').innerHTML = rows.length
         ? rows.map(q => `
           <tr>
             <td><strong>${esc(q.subjects?.name || '')}</strong><br><span style="font-size:0.74rem; color:var(--text-muted);">${esc(q.topics?.name || '')}</span></td>
+            <td>${q.folder_name ? `<span class="badge">${esc(q.folder_name)}</span>` : '<span style="color:var(--text-muted); font-size:0.74rem;">-</span>'}</td>
             <td><span class="badge">${q.question_type.toUpperCase()}</span></td>
             <td style="max-width:340px;">${esc(q.stem.slice(0, 110))}${q.stem.length > 110 ? '...' : ''}</td>
             <td>${esc(q.difficulty)}</td>
@@ -1551,7 +1592,7 @@
               <button class="btn-sm btn-danger" onclick="deleteQuestion('${q.id}')">Del</button>
             </td>
           </tr>`).join('')
-        : '<tr><td colspan="7" style="color:var(--text-muted);">No matching questions.</td></tr>';
+        : '<tr><td colspan="8" style="color:var(--text-muted);">No matching questions.</td></tr>';
     }
 
     async function toggleQuestionStatus(id, status) {
@@ -1704,16 +1745,19 @@
       });
     }
     function prepareBulkPreview(rows) {
+      const targetFolder = (document.getElementById('bulkFolderName')?.value || '').trim();
       bulkPreviewRows = rows.map((r, i) => {
         const type = String(r.type || 'mcq').toLowerCase() === 'saq' ? 'saq' : 'mcq';
         const stem = String(r.stem || '').trim();
+        const topic = String(r.topic || 'General').trim();
+        const folderName = targetFolder || String(r.folder || r.folder_name || '').trim() || topic;
         const options = Array.isArray(r.options) ? r.options : [r.optionA, r.optionB, r.optionC, r.optionD, r.optionE].filter(Boolean).map(String);
         let correct = r.correct;
         if (typeof correct === 'string' && /^[A-Ea-e]$/.test(correct.trim())) correct = correct.trim().toUpperCase().charCodeAt(0) - 65;
         else correct = Number(correct);
         const invalid = !stem || (type === 'mcq' && (options.length < 2 || isNaN(correct)));
         return {
-          rowNum: i + 1, subject: String(r.subject || 'Anatomy').trim(), topic: String(r.topic || 'General').trim(),
+          rowNum: i + 1, subject: String(r.subject || 'Anatomy').trim(), topic, folderName,
           type, difficulty: String(r.difficulty || 'Intermediate'), marks: Number(r.marks) || (type === 'saq' ? 10 : 1),
           stem, options, correct: isNaN(correct) ? 0 : correct, explanation: String(r.explanation || ''),
           modelAnswer: String(r.modelAnswer || ''), markingScheme: String(r.markingScheme || ''),
@@ -1736,6 +1780,7 @@
           <td>${r.rowNum}</td>
           <td><span class="badge ${r.status === 'valid' ? 'badge-success' : 'badge-danger'}">${r.status}</span></td>
           <td>${esc(r.subject)} / ${esc(r.topic)}</td>
+          <td><span class="badge">${esc(r.folderName || r.topic)}</span></td>
           <td>${r.type.toUpperCase()}</td>
           <td>${esc(r.stem.slice(0, 80))}</td>
           <td><button class="btn-sm btn-danger" onclick="removeBulkRow(${bulkPreviewRows.indexOf(r)})">Remove</button></td>
@@ -1752,6 +1797,7 @@
     async function confirmBulkImport() {
       const toImport = bulkPreviewRows.filter(r => !r.remove && r.status === 'valid');
       if (!toImport.length) return;
+      const overrideFolder = (document.getElementById('bulkFolderName')?.value || '').trim();
       document.getElementById('confirmImportBtn').disabled = true;
       let imported = 0;
 
@@ -1760,10 +1806,11 @@
           const subj = subjectsCache.find(s => s.name.toLowerCase() === r.subject.toLowerCase()) || subjectsCache[0];
           if (!subj) continue;
           const topic_id = await ensureTopicId(subj.id, r.topic);
+          const folder_name = overrideFolder || r.folderName || r.topic || null;
           const { data: q, error: qErr } = await sb
             .from('questions')
             .insert({
-              subject_id: subj.id, topic_id, question_type: r.type, difficulty: r.difficulty,
+              subject_id: subj.id, topic_id, folder_name, question_type: r.type, difficulty: r.difficulty,
               marks: r.marks, stem: r.stem, options: r.type === 'mcq' ? r.options : [], created_by: currentUser.id
             })
             .select('id').single();
@@ -1833,11 +1880,14 @@
 
       const { data: qs, error } = await sb
         .from('questions')
-        .select('id, subject_id, topic_id, question_type, marks, stem, subjects(id, name), topics(id, name)')
+        .select('id, subject_id, topic_id, folder_name, question_type, marks, stem, subjects(id, name), topics(id, name)')
         .eq('status', 'active')
         .order('created_at', { ascending: false });
       if (error) { showToast(error.message, 'danger'); return; }
       quizModalQuestionsCache = qs || [];
+      const uniqueFolders = [...new Set(quizModalQuestionsCache.map(q => (q.folder_name || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+      const fSel = document.getElementById('qzFilterFolder');
+      if (fSel) fSel.innerHTML = '<option value="">All Folders</option>' + uniqueFolders.map(f => `<option value="${esc(f)}">${esc(f)}</option>`).join('');
       onQuizFilterSubjectChange();
       openModal('quizModal');
     }
@@ -1865,11 +1915,13 @@
     function getFilteredQuizModalQuestions() {
       const subjId = document.getElementById('qzFilterSubject').value;
       const topicId = document.getElementById('qzFilterTopic').value;
+      const folder = document.getElementById('qzFilterFolder')?.value || '';
       const kw = (document.getElementById('qzFilterSearch').value || '').trim().toLowerCase();
       return quizModalQuestionsCache.filter(q =>
         (!subjId || q.subject_id === subjId) &&
         (!topicId || q.topic_id === topicId) &&
-        (!kw || (q.stem + ' ' + q.question_type + ' ' + (q.subjects?.name || '') + ' ' + (q.topics?.name || '')).toLowerCase().includes(kw))
+        (!folder || (q.folder_name || '') === folder) &&
+        (!kw || (q.stem + ' ' + q.question_type + ' ' + (q.folder_name || '') + ' ' + (q.subjects?.name || '') + ' ' + (q.topics?.name || '')).toLowerCase().includes(kw))
       );
     }
 
@@ -2160,25 +2212,65 @@
 
     /* ---------- USERS & AUDIT ---------- */
     async function loadStaffUsers() {
-      const { data, error } = await sb.from('profiles').select('id, full_name, student_number, cohort, role').order('created_at', { ascending: false });
+      const { data, error } = await sb.from('profiles').select('id, full_name, student_number, cohort, role, is_suspended, suspended_at, suspended_reason').order('created_at', { ascending: false });
       if (error) { showToast(error.message, 'danger'); return; }
       staffUsersCache = data || [];
       const isSuper = currentProfile?.role === 'super_admin';
-      document.getElementById('sf-users-body').innerHTML = staffUsersCache.map(u => `
+      document.getElementById('sf-users-body').innerHTML = staffUsersCache.map(u => {
+        const isSelf = u.id === currentUser?.id;
+        const isSusp = Boolean(u.is_suspended);
+        const statusBadge = isSusp
+          ? `<span class="badge badge-danger" title="${esc(u.suspended_reason || 'Suspended')}">Suspended</span>`
+          : '<span class="badge badge-success">Active</span>';
+        const suspendBtn = (isSuper && !isSelf)
+          ? (isSusp
+              ? `<button class="btn-sm btn-success" onclick="toggleUserSuspension('${u.id}', false)" style="margin-right:0.35rem;">Reinstate</button>`
+              : `<button class="btn-sm btn-danger" onclick="toggleUserSuspension('${u.id}', true)" style="margin-right:0.35rem;">Suspend</button>`)
+          : '';
+        return `
         <tr>
-          <td><strong>${esc(u.full_name)}</strong></td>
+          <td><strong>${esc(u.full_name)}</strong>${isSusp && u.suspended_reason ? `<br><span style="font-size:0.72rem; color:var(--danger);">${esc(u.suspended_reason)}</span>` : ''}</td>
           <td>${esc(u.student_number || '-')}</td>
           <td>${esc(u.cohort)}</td>
           <td><span class="badge">${u.role}</span></td>
+          <td>${statusBadge}</td>
           <td style="white-space:nowrap;">
             ${isSuper
               ? `<button class="btn-sm" onclick="openEditProfileModal('${u.id}')" style="margin-right:0.35rem;">Edit Profile</button>
+                 ${suspendBtn}
                  <select style="max-width:140px; display:inline-block;" onchange="changeUserRole('${u.id}', this.value)">
                    ${['student','grader','examiner','super_admin'].map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}
                  </select>`
               : '<span style="font-size:0.74rem; color:var(--text-muted);">Restricted</span>'}
           </td>
-        </tr>`).join('');
+        </tr>`;
+      }).join('');
+    }
+    async function toggleUserSuspension(userId, suspend) {
+      if (currentProfile?.role !== 'super_admin') {
+        showToast('Only super_admin can suspend or reinstate users.', 'warning');
+        return;
+      }
+      let reason = null;
+      if (suspend) {
+        reason = prompt('Enter an optional reason for suspending this user:', 'Administrative hold');
+        if (reason === null) return; // cancelled
+        reason = reason.trim() || null;
+      } else {
+        if (!confirm('Reinstate this user so they can sign in and access quizzes again?')) return;
+      }
+      const { error } = await sb.rpc('admin_set_user_suspension', {
+        p_user_id: userId,
+        p_suspend: suspend,
+        p_reason: reason
+      });
+      if (error) {
+        showToast('Action failed: ' + error.message, 'danger');
+        return;
+      }
+      showToast(suspend ? 'User suspended.' : 'User reinstated.', 'success');
+      loadStaffUsers();
+      loadAuditLogs();
     }
     function openEditProfileModal(userId) {
       if (currentProfile?.role !== 'super_admin') {
